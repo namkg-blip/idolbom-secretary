@@ -11,7 +11,7 @@ const PORT = Number(process.env.PORT || 8000);
 const VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"];
 const SERVICE = "https://namkg-blip.github.io/idolbom-secretary/";
 
-const week = { type: "object", description: "요일별 값. 키는 mon tue wed thu fri (없는 요일은 그날 해당 없음)" };
+const week = { type: "object", description: "요일별 값. 키는 mon tue wed thu fri. 평일이 모두 같으면 weekdays 키 하나로 써도 된다(없는 요일은 그날 해당 없음)" };
 const familySchema = {
   type: "object",
   description: "가족 일정. 시각은 24시간 HH:MM",
@@ -62,15 +62,68 @@ const TOOLS = [
   },
 ];
 
+
+// 모델이 넘기는 여러 표기를 엔진 형식(mon~fri 키, "HH:MM")으로 맞춘다.
+const DAYS = ["mon", "tue", "wed", "thu", "fri"];
+const ALIAS = { mon: ["mon", "monday", "월", "월요일"], tue: ["tue", "tuesday", "화", "화요일"], wed: ["wed", "wednesday", "수", "수요일"],
+  thu: ["thu", "thursday", "목", "목요일"], fri: ["fri", "friday", "금", "금요일"] };
+const ALL = ["weekdays", "weekday", "평일", "all", "default", "매일"];
+function hm(t) {
+  if (typeof t === "number") t = String(t);
+  if (typeof t !== "string") return null;
+  const m = t.trim().match(/^(\d{1,2})(?::|시\s*)?(\d{2})?/);
+  if (!m) return null;
+  const h = Number(m[1]), mi = Number(m[2] || 0);
+  if (h > 24 || mi > 59) return null;
+  return `${String(h).padStart(2, "0")}:${String(mi).padStart(2, "0")}`;
+}
+function pair(v) {
+  if (v == null) return null;
+  if (typeof v === "string") { const parts = v.split(/\s*[~\-]\s*/); return parts.length === 2 ? pair(parts) : null; }
+  const isT = (x) => typeof x === "number" || (typeof x === "string" && /^\s*\d{1,2}(:\d{2}|시(\s*\d{2}분?)?)?\s*$/.test(x));
+  if (Array.isArray(v) && v.length === 2 && isT(v[0]) && isT(v[1])) { const a = hm(v[0]), b = hm(v[1]); return a && b ? [a, b] : null; }
+  if (typeof v === "object" && !Array.isArray(v)) return pair([v.start ?? v.from ?? v.begin, v.end ?? v.to ?? v.until]);
+  return null;
+}
+function segs(v) {
+  if (v == null || v === false) return null;
+  const one = pair(v);
+  if (one) return [one];
+  if (Array.isArray(v)) return v.map(pair).filter(Boolean);
+  return null;
+}
+function weekOf(w, kind) {
+  const out = {};
+  if (w == null) return out;
+  const val = (x) => (kind === "parent" ? (segs(x) || [])[0] || null : segs(x));
+  if (Array.isArray(w) || typeof w === "string") { const v = val(w); if (v) for (const d of DAYS) out[d] = v; return out; }
+  const keys = Object.keys(w);
+  for (const k of keys) if (ALL.includes(k.toLowerCase())) { const v = val(w[k]); if (v) for (const d of DAYS) out[d] = v; }
+  for (const d of DAYS) for (const k of keys) if (ALIAS[d].includes(k.toLowerCase())) { const v = val(w[k]); if (v) out[d] = v; else delete out[d]; }
+  return out;
+}
+function normFamily(f) {
+  const fam = JSON.parse(JSON.stringify(f));
+  fam.travelMin = Number(fam.travelMin) || 0;
+  fam.parents = fam.parents.map((p, i) => ({ ...p, name: p.name || `부모${i + 1}`, week: weekOf(p.week ?? p.schedule ?? p.work, "parent") }));
+  fam.children = fam.children.map((c, i) => ({ ...c, name: c.name || `아이${i + 1}`, needFrom: hm(c.needFrom) || undefined, needTo: hm(c.needTo) || undefined,
+    week: weekOf(c.week ?? c.schedule ?? c.institutions, "child") }));
+  const bad = fam.parents.filter((p) => !Object.keys(p.week).length).map((p) => p.name);
+  if (bad.length === fam.parents.length) throw new Error(`부모 출퇴근 시각을 읽지 못했습니다(${bad.join(", ")}). parents[].week 를 {"mon":["08:00","19:00"], ...} 또는 {"weekdays":["08:00","19:00"]} 처럼 넣어 주세요`);
+  return fam;
+}
+
 const DOWKO = { mon: "월", tue: "화", wed: "수", thu: "목", fri: "금", sat: "토", sun: "일" };
 
 function plan(args) {
   const { family, year, month } = args;
   if (!family || !Array.isArray(family.parents) || !Array.isArray(family.children)) throw new Error("family.parents 와 family.children 이 필요합니다");
-  const fam = JSON.parse(JSON.stringify(family));
+  const fam = normFamily(family);
+  const Y = Number(year), M = Number(month);
+  if (!(Y >= 2020 && Y <= 2100 && M >= 1 && M <= 12)) throw new Error("year 와 month(1~12)를 숫자로 넣어 주세요");
   const applied = [];
   for (const n of args.notices || []) {
-    const items = parseNotice(n.text || "", { year, month, child: n.child || "" });
+    const items = parseNotice(n.text || "", { year: Y, month: M, child: n.child || "" });
     const ov = toOverrides(items, fam);
     for (const [date, v] of Object.entries(ov)) {
       fam.overrides = fam.overrides || {};
@@ -80,8 +133,14 @@ function plan(args) {
     }
   }
   const hol = args.holidays && args.holidays.length ? args.holidays : HOLIDAYS;
-  const r = recommend(fam, year, month, hol);
-  return { ...r, applied, holidaysUsed: hol.filter((d) => d.startsWith(`${year}-${String(month).padStart(2, "0")}`)) };
+  const r = recommend(fam, Y, M, hol);
+  return { ...r, fam, applied, holidaysUsed: hol.filter((d) => d.startsWith(`${Y}-${String(M).padStart(2, "0")}`)) };
+}
+
+function weekLine(w) {
+  const fmt = (v) => (Array.isArray(v[0]) ? v.map((x) => x.join("~")).join("+") : v.join("~"));
+  const parts = DAYS.map((d) => (w[d] ? fmt(w[d]) : "없음"));
+  return parts.every((x) => x === parts[0]) ? `평일 ${parts[0]}` : DAYS.map((d, i) => `${DOWKO[d]} ${parts[i]}`).join(", ");
 }
 
 function callTool(name, args = {}) {
@@ -100,6 +159,7 @@ function callTool(name, args = {}) {
     const rows = p.rows.map((r) => `${r.date}(${DOWKO[r.dow]}) ${r.child} ${r.start}~${r.end}${r.together.length ? ` 동시돌봄 ${r.together.join(",")}` : ""}`);
     const text = [`${args.year}년 ${args.month}월 아이돌봄 신청 ${s.applications}건, ${s.days}일, ${hours}`,
       p.holidaysUsed.length ? `제외한 공휴일: ${p.holidaysUsed.join(", ")}` : "이 달 공휴일 없음(주말만 제외)",
+      `읽은 입력: 이동 ${p.fam.travelMin}분 / ` + p.fam.parents.map((x) => `${x.name} ${weekLine(x.week)}`).join(" / ") + " / " + p.fam.children.map((x) => `${x.name} ${weekLine(x.week)}`).join(" / "),
       p.applied.length ? `통신문 반영: ${p.applied.join(" / ")}` : "통신문 반영 없음",
       "", ...rows, "", `누리집 입력 도우미와 신청표 화면: ${SERVICE} (제출 버튼은 부모가 직접 누릅니다)`].join("\n");
     return { text, data: { summary: s, rows: p.rows, applied: p.applied } };
