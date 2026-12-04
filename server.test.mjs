@@ -22,7 +22,7 @@ try {
   const b = await rpc("tools/call", { name: "recommend_schedule", arguments: args }, 2);
   assert.equal(a.result.isError, false);
   assert.equal(a.result.content[0].text, b.result.content[0].text, "같은 입력 같은 결과");
-  assert.ok(a.result.content[0].text.includes("2026-12-24(목) 첫째 12:30"), "통신문 단축수업 반영");
+  assert.ok(/\] 1일: 2026-12-24\(목\)\n(  - .*\n)*  - 첫째 12:30~19:30/.test(a.result.content[0].text), "통신문 단축수업 반영");
   assert.equal(a.result.structuredContent.summary.days, 22);
   const pn = await rpc("tools/call", { name: "parse_notice", arguments: { text: "체험학습 참가 동의서는 12월 4일(금)까지 제출해 주세요.", year: 2026, month: 12, child: "첫째" } });
   assert.ok(pn.result.content[0].text.includes("2026-12-02 19:00"));

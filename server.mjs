@@ -149,6 +149,33 @@ function plan(args) {
   return { ...r, fam, applied, holidaysUsed: hol.filter((d) => d.startsWith(`${Y}-${String(M).padStart(2, "0")}`)) };
 }
 
+// 날짜별 신청 줄이 같은 날을 한 묶음으로: 도구 결과를 짧게 해 빌더에서 잘리지 않게 한다
+function groupRows(rows) {
+  const byDate = new Map();
+  for (const r of rows) {
+    if (!byDate.has(r.date)) byDate.set(r.date, { dow: r.dow, items: [] });
+    byDate.get(r.date).items.push(`${r.child} ${r.start}~${r.end}${r.together.length ? ` 동시돌봄 ${r.together.join(",")}` : ""}`);
+  }
+  const groups = new Map();
+  for (const [date, v] of byDate) {
+    const key = v.items.join("|");
+    if (!groups.has(key)) groups.set(key, { items: v.items, dates: [] });
+    groups.get(key).dates.push({ date, dow: v.dow });
+  }
+  const label = (d, short) => `${short ? d.date.slice(5) : d.date}(${DOWKO[d.dow]})`;
+  const next = (a, b) => (Date.parse(b.date) - Date.parse(a.date)) === 86400000;
+  return [...groups.values()].map((g) => {
+    const ranges = [];
+    let st = g.dates[0], prev = g.dates[0];
+    for (const d of [...g.dates.slice(1), null]) {
+      if (d && next(prev, d)) { prev = d; continue; }
+      ranges.push(st === prev ? label(st) : `${label(st)}~${label(prev, true)}`);
+      st = prev = d;
+    }
+    return { items: g.items, dates: g.dates.map((d) => d.date), ranges };
+  });
+}
+
 function weekLine(w) {
   const fmt = (v) => (Array.isArray(v[0]) ? v.map((x) => x.join("~")).join("+") : v.join("~"));
   const parts = DAYS.map((d) => (w[d] ? fmt(w[d]) : "없음"));
@@ -169,13 +196,15 @@ function callTool(name, args = {}) {
     const p = plan(args);
     const s = p.summary;
     const hours = Object.entries(s.hoursByChild).map(([c, h]) => `${c} ${h}시간`).join(", ");
-    const rows = p.rows.map((r) => `${r.date}(${DOWKO[r.dow]}) ${r.child} ${r.start}~${r.end}${r.together.length ? ` 동시돌봄 ${r.together.join(",")}` : ""}`);
+    const groups = groupRows(p.rows);
+    const rows = groups.flatMap((g, i) => [`[신청 묶음 ${i + 1}] ${g.dates.length}일: ${g.ranges.join(", ")}`, ...g.items.map((x) => `  - ${x}`)]);
     const text = [`${args.year}년 ${args.month}월 아이돌봄 신청 ${s.applications}건, ${s.days}일, ${hours}`,
       p.holidaysUsed.length ? `제외한 공휴일: ${p.holidaysUsed.join(", ")}` : "이 달 공휴일 없음(주말만 제외)",
       `읽은 입력: 이동 ${p.fam.travelMin}분 / ` + p.fam.parents.map((x) => `${x.name} ${weekLine(x.week)}`).join(" / ") + " / " + p.fam.children.map((x) => `${x.name} ${weekLine(x.week)}`).join(" / "),
       p.applied.length ? `통신문 반영: ${p.applied.join(" / ")}` : "통신문 반영 없음",
+      `아래 묶음은 같은 시간으로 신청하는 날짜를 모은 것입니다. 날짜마다 각 줄을 1건씩 신청합니다(합계 ${s.applications}건).`,
       "", ...rows, "", `누리집 입력 도우미와 신청표 화면: ${SERVICE} (제출 버튼은 부모가 직접 누릅니다)`].join("\n");
-    return { text, data: { summary: s, rows: p.rows, applied: p.applied } };
+    return { text, data: { summary: s, groups: groups.map((g) => ({ dates: g.dates, items: g.items })), applied: p.applied } };
   }
   if (name === "make_calendar") {
     const p = plan(args);
