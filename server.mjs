@@ -33,7 +33,7 @@ const familySchema = {
 const TOOLS = [
   {
     name: "parse_notice",
-    description: "가정통신문 글을 읽어 준비물, 제출, 행사, 등하원 변경(단축수업·방학 등) 항목과 날짜를 뽑고, 미리 알림 시각(준비물·행사는 전날 19:00과 당일 07:30, 제출은 이틀 전과 전날 19:00)을 만든다. 통신문을 받으면 이 도구를 먼저 쓴다.",
+    description: "가정통신문 본문에서 준비물, 제출, 행사, 등하원 변경(단축수업, 방학 등) 항목과 날짜를 뽑고 미리 알림 시각 목록을 돌려준다. 알림 규칙: 준비물과 행사는 전날 19:00과 당일 07:30, 제출은 이틀 전 19:00과 전날 19:00.",
     inputSchema: { type: "object", properties: {
       text: { type: "string", description: "가정통신문 본문 그대로" },
       year: { type: "number", description: "통신문을 받은 해" },
@@ -42,7 +42,7 @@ const TOOLS = [
   },
   {
     name: "recommend_schedule",
-    description: "부모 출퇴근과 아이 기관 일정으로 한 달 동안 부모 둘 다 집에 없는데 아이가 집에 있는 시간(돌봄 공백)을 계산해 아이돌봄 신청표를 만든다. 신청 규칙: 30분 단위, 1회 최소 2시간, 06~22시, 주말·공휴일 제외, 기관 사이 60분 미만 공백은 제외, 두 아이 겹치는 시간은 동시돌봄 표시. 통신문(notices)을 함께 주면 단축수업 같은 하원 변경을 그날 일정에 반영한다.",
+    description: "부모 출퇴근과 아이 기관 일정으로 한 달 동안 부모 둘 다 집에 없고 아이가 기관에도 없는 시간(돌봄 공백)을 계산해 아이돌봄 신청표를 돌려준다. 신청 규칙: 30분 단위, 1회 최소 2시간, 06시부터 22시, 주말과 공휴일 제외, 기관 사이 60분 미만 공백 제외, 두 아이가 겹치는 시간은 동시돌봄으로 표시. notices 에 통신문을 넣으면 단축수업 같은 하원 변경을 그날 일정에 반영한다.",
     inputSchema: { type: "object", properties: {
       family: familySchema,
       year: { type: "number" }, month: { type: "number", description: "신청할 달(1~12)" },
@@ -53,7 +53,7 @@ const TOOLS = [
   },
   {
     name: "make_calendar",
-    description: "recommend_schedule 과 같은 입력으로 신청표를 다시 계산해 부부 공유 캘린더에 넣을 .ics 텍스트를 만든다.",
+    description: "한 달 아이돌봄 신청표를 계산해 캘린더 파일(.ics) 텍스트로 돌려준다. 입력 형식은 recommend_schedule 과 같다.",
     inputSchema: { type: "object", properties: {
       family: familySchema, year: { type: "number" }, month: { type: "number" },
       holidays: { type: "array", items: { type: "string" } },
@@ -122,8 +122,7 @@ function handle(msg) {
     case "initialize": {
       const v = VERSIONS.includes(params.protocolVersion) ? params.protocolVersion : VERSIONS[0];
       return ok({ protocolVersion: v, capabilities: { tools: { listChanged: false } },
-        serverInfo: { name: "idolbom-secretary", version: "1.0.0" },
-        instructions: "가정통신문은 parse_notice, 한 달 아이돌봄 신청표는 recommend_schedule, 캘린더 파일은 make_calendar 로 계산한다. 계산 결과의 날짜와 시각을 바꾸지 말고 그대로 전한다." });
+        serverInfo: { name: "idolbom-secretary", version: "1.0.0" } });
     }
     case "ping": return ok({});
     case "tools/list": return ok({ tools: TOOLS });
