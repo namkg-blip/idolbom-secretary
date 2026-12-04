@@ -3,7 +3,7 @@
 // 계산은 engine.js / notice.js 규칙으로 하므로 같은 입력이면 항상 같은 결과가 나온다.
 import http from "node:http";
 import { readFileSync } from "node:fs";
-import { recommend, toICS } from "./engine.js";
+import { recommend } from "./engine.js";
 import { parseNotice, reminders, toOverrides } from "./notice.js";
 
 const HOLIDAYS = JSON.parse(readFileSync(new URL("./holidays.json", import.meta.url), "utf8")).dates;
@@ -57,7 +57,7 @@ const TOOLS = [
   },
   {
     name: "make_calendar",
-    description: "한 달 아이돌봄 신청표를 계산해 캘린더 파일(.ics) 텍스트로 돌려준다. 입력 형식은 recommend_schedule 과 같다.",
+    description: "한 달 아이돌봄 신청표를 계산해 캘린더 파일(.ics) 텍스트로 돌려준다. 같은 아이와 시각의 신청은 매주 반복 일정(RRULE, 빠지는 날 EXDATE)으로 묶는다. 입력 형식은 recommend_schedule 과 같다.",
     inputSchema: { type: "object", properties: {
       family: familySchema, year: { type: "number" }, month: { type: "number" },
       holidays: { type: "array", items: { type: "string" } },
@@ -176,6 +176,38 @@ function groupRows(rows) {
   });
 }
 
+// 같은 아이·같은 시각 신청을 매주 반복 일정 하나로(RRULE, 빠지는 날은 EXDATE): 88건이어도 몇 개 일정으로 짧게
+const BYDAY = ["SU", "MO", "TU", "WE", "TH", "FR", "SA"];
+function compactICS(rows, title = "아이돌봄") {
+  const L = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//idolbom-secretary//KO", "CALSCALE:GREGORIAN"];
+  const groups = new Map();
+  for (const r of rows) {
+    const k = `${r.child}|${r.start}|${r.end}`;
+    if (!groups.has(k)) groups.set(k, { r, dates: [] });
+    groups.get(k).dates.push(r.date);
+  }
+  const ymd = (d) => d.replace(/-/g, "");
+  const dow = (d) => new Date(`${d}T00:00:00Z`).getUTCDay();
+  for (const { r, dates } of groups.values()) {
+    dates.sort();
+    const days = [...new Set(dates.map(dow))].sort();
+    const have = new Set(dates);
+    const ex = [];
+    for (let t = Date.parse(`${dates[0]}T00:00:00Z`); t <= Date.parse(`${dates.at(-1)}T00:00:00Z`); t += 86400000) {
+      const d = new Date(t).toISOString().slice(0, 10);
+      if (days.includes(dow(d)) && !have.has(d)) ex.push(d);
+    }
+    const hm = (x) => x.replace(":", "") + "00";
+    L.push("BEGIN:VEVENT", `UID:${ymd(dates[0])}-${r.start.replace(":", "")}-${encodeURIComponent(r.child)}@idolbom-secretary`,
+      `DTSTART;TZID=Asia/Seoul:${ymd(dates[0])}T${hm(r.start)}`, `DTEND;TZID=Asia/Seoul:${ymd(dates[0])}T${hm(r.end)}`);
+    if (dates.length > 1) L.push(`RRULE:FREQ=WEEKLY;BYDAY=${days.map((x) => BYDAY[x]).join(",")};UNTIL=${ymd(dates.at(-1))}T235959`);
+    if (ex.length) L.push(`EXDATE;TZID=Asia/Seoul:${ex.map((d) => `${ymd(d)}T${hm(r.start)}`).join(",")}`);
+    L.push(`SUMMARY:${title} ${r.child} ${r.start}-${r.end}`, `DESCRIPTION:${dates.length}건`, "END:VEVENT");
+  }
+  L.push("END:VCALENDAR");
+  return L.join(String.fromCharCode(13, 10));
+}
+
 function weekLine(w) {
   const fmt = (v) => (Array.isArray(v[0]) ? v.map((x) => x.join("~")).join("+") : v.join("~"));
   const parts = DAYS.map((d) => (w[d] ? fmt(w[d]) : "없음"));
@@ -208,7 +240,7 @@ function callTool(name, args = {}) {
   }
   if (name === "make_calendar") {
     const p = plan(args);
-    const ics = toICS(p.rows);
+    const ics = compactICS(p.rows);
     return { text: ics, data: { events: p.rows.length } };
   }
   throw Object.assign(new Error(`없는 도구: ${name}`), { code: -32602 });
