@@ -11,6 +11,10 @@ const PORT = Number(process.env.PORT || 8000);
 const VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"];
 const SERVICE = "https://namkg-blip.github.io/idolbom-secretary/";
 
+const pairT = { type: "array", items: { type: "string" }, description: "[시작, 끝] HH:MM" };
+const segT = { type: "array", items: pairT, description: "구간 목록 [[시작, 끝], ...]" };
+const weekP = { type: "object", properties: Object.fromEntries(["mon", "tue", "wed", "thu", "fri", "weekdays"].map((d) => [d, pairT])) };
+const weekC = { type: "object", properties: Object.fromEntries(["mon", "tue", "wed", "thu", "fri", "weekdays"].map((d) => [d, segT])) };
 const week = { type: "object", description: "요일별 값. 키는 mon tue wed thu fri. 평일이 모두 같으면 weekdays 키 하나로 써도 된다(없는 요일은 그날 해당 없음)" };
 const familySchema = {
   type: "object",
@@ -19,12 +23,12 @@ const familySchema = {
     travelMin: { type: "number", description: "부모 출퇴근 이동 시간(분). 출근 시각보다 이만큼 먼저 집을 나서고 퇴근 뒤 이만큼 늦게 도착" },
     ignoreGapMin: { type: "number", description: "기관과 기관 사이 짧은 공백을 무시할 기준(분), 기본 60" },
     parents: { type: "array", description: "부모 목록", items: { type: "object", properties: {
-      name: { type: "string" }, week: { ...week, description: "요일별 [출근, 퇴근]. 예: {\"mon\":[\"08:00\",\"19:00\"]}. 재택·휴무 요일은 빼거나 null" } }, required: ["name", "week"] } },
+      name: { type: "string" }, week: { ...week, ...weekP, description: "요일별 [출근, 퇴근]. 예: {\"mon\":[\"08:00\",\"19:00\"]}. 재택·휴무 요일은 빼거나 null" } }, required: ["name", "week"] } },
     children: { type: "array", description: "아이 목록", items: { type: "object", properties: {
       name: { type: "string" },
       needFrom: { type: "string", description: "돌봄을 따지는 하루 시작 시각, 기본 07:00" },
       needTo: { type: "string", description: "돌봄을 따지는 하루 끝 시각, 기본 20:00" },
-      week: { ...week, description: "요일별 기관(학교·어린이집·학원)에 있는 구간 목록. 예: {\"mon\":[[\"09:00\",\"13:30\"],[\"14:00\",\"16:30\"]]}" } }, required: ["name", "week"] } },
+      week: { ...week, ...weekC, description: "요일별 기관(학교·어린이집·학원)에 있는 구간 목록. 예: {\"mon\":[[\"09:00\",\"13:30\"],[\"14:00\",\"16:30\"]]}" } }, required: ["name", "week"] } },
     overrides: { type: "object", description: "특정 날짜만 다른 일정. 예: {\"2026-12-24\":{\"children\":{\"첫째\":[[\"09:00\",\"12:30\"]]}}}" },
   },
   required: ["parents", "children"],
@@ -68,6 +72,13 @@ const DAYS = ["mon", "tue", "wed", "thu", "fri"];
 const ALIAS = { mon: ["mon", "monday", "월", "월요일"], tue: ["tue", "tuesday", "화", "화요일"], wed: ["wed", "wednesday", "수", "수요일"],
   thu: ["thu", "thursday", "목", "목요일"], fri: ["fri", "friday", "금", "금요일"] };
 const ALL = ["weekdays", "weekday", "평일", "all", "default", "매일"];
+// 도구 호출 중간 단계가 객체나 배열을 JSON 문자열로 바꿔 넘기는 경우가 있어 먼저 풀어 둔다.
+function unjson(v) {
+  if (typeof v === "string") { const t = v.trim(); if (/^[\[{]/.test(t)) { try { return unjson(JSON.parse(t)); } catch { return v; } } return v; }
+  if (Array.isArray(v)) return v.map(unjson);
+  if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, unjson(x)]));
+  return v;
+}
 function hm(t) {
   if (typeof t === "number") t = String(t);
   if (typeof t !== "string") return null;
@@ -103,7 +114,8 @@ function weekOf(w, kind) {
   return out;
 }
 function normFamily(f) {
-  const fam = JSON.parse(JSON.stringify(f));
+  const fam = unjson(f);
+  if (!fam || !Array.isArray(fam.parents) || !Array.isArray(fam.children)) throw new Error("family.parents 와 family.children 이 필요합니다");
   fam.travelMin = Number(fam.travelMin) || 0;
   fam.parents = fam.parents.map((p, i) => ({ ...p, name: p.name || `부모${i + 1}`, week: weekOf(p.week ?? p.schedule ?? p.work, "parent") }));
   fam.children = fam.children.map((c, i) => ({ ...c, name: c.name || `아이${i + 1}`, needFrom: hm(c.needFrom) || undefined, needTo: hm(c.needTo) || undefined,
@@ -116,8 +128,8 @@ function normFamily(f) {
 const DOWKO = { mon: "월", tue: "화", wed: "수", thu: "목", fri: "금", sat: "토", sun: "일" };
 
 function plan(args) {
+  args = unjson(args);
   const { family, year, month } = args;
-  if (!family || !Array.isArray(family.parents) || !Array.isArray(family.children)) throw new Error("family.parents 와 family.children 이 필요합니다");
   const fam = normFamily(family);
   const Y = Number(year), M = Number(month);
   if (!(Y >= 2020 && Y <= 2100 && M >= 1 && M <= 12)) throw new Error("year 와 month(1~12)를 숫자로 넣어 주세요");
@@ -144,8 +156,9 @@ function weekLine(w) {
 }
 
 function callTool(name, args = {}) {
+  args = unjson(args);
   if (name === "parse_notice") {
-    const items = parseNotice(args.text || "", { year: args.year, month: args.month, child: args.child || "" });
+    const items = parseNotice(String(args.text || ""), { year: Number(args.year), month: Number(args.month), child: args.child || "" });
     const rem = reminders(items);
     const lines = items.map((i) => `- [${i.kind}] ${i.date || "날짜 없음"}${i.until ? `~${i.until}` : ""}${i.time ? ` ${i.time}` : ""}: ${i.text}`);
     const rl = rem.map((x) => `- ${x.at} ${x.item.kind}: ${x.item.text}`);

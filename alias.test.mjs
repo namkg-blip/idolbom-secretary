@@ -15,6 +15,13 @@ try {
   const a = await call({ family: std, year: 2026, month: 12 }), b = await call({ family: alt, year: "2026", month: "12" });
   assert.deepEqual(b.structuredContent.summary, a.structuredContent.summary);
   assert.equal(a.structuredContent.summary.applications, 88);
+  // 객체·배열이 JSON 문자열로 바뀌어 들어와도 같은 결과
+  const strWeek = JSON.parse(JSON.stringify(std));
+  for (const x of [...strWeek.parents, ...strWeek.children]) x.week = JSON.stringify(x.week);
+  const c = await call({ family: strWeek, year: 2026, month: 12 });
+  assert.deepEqual(c.structuredContent.summary, a.structuredContent.summary);
+  const d = await call({ family: JSON.stringify(std), year: 2026, month: 12 });
+  assert.deepEqual(d.structuredContent.summary, a.structuredContent.summary);
   const bad = await call({ family: { parents: [{ name: "엄마", week: { foo: 1 } }], children: [{ name: "첫째", week: {} }] }, year: 2026, month: 12 });
   assert.equal(bad.isError, true);
   console.log("OK", b.content[0].text.split("\n").slice(0, 3).join(" | "));
