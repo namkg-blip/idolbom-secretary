@@ -1,0 +1,160 @@
+// 아이돌봄 비서 MCP 서버 (Streamable HTTP, 외부 라이브러리 없음)
+// 도구: 가정통신문 정리, 한 달 아이돌봄 신청표 계산, 캘린더(.ics) 만들기
+// 계산은 engine.js / notice.js 규칙으로 하므로 같은 입력이면 항상 같은 결과가 나온다.
+import http from "node:http";
+import { readFileSync } from "node:fs";
+import { recommend, toICS } from "./engine.js";
+import { parseNotice, reminders, toOverrides } from "./notice.js";
+
+const HOLIDAYS = JSON.parse(readFileSync(new URL("./holidays.json", import.meta.url), "utf8")).dates;
+const PORT = Number(process.env.PORT || 8000);
+const VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"];
+const SERVICE = "https://namkg-blip.github.io/idolbom-secretary/";
+
+const week = { type: "object", description: "요일별 값. 키는 mon tue wed thu fri (없는 요일은 그날 해당 없음)" };
+const familySchema = {
+  type: "object",
+  description: "가족 일정. 시각은 24시간 HH:MM",
+  properties: {
+    travelMin: { type: "number", description: "부모 출퇴근 이동 시간(분). 출근 시각보다 이만큼 먼저 집을 나서고 퇴근 뒤 이만큼 늦게 도착" },
+    ignoreGapMin: { type: "number", description: "기관과 기관 사이 짧은 공백을 무시할 기준(분), 기본 60" },
+    parents: { type: "array", description: "부모 목록", items: { type: "object", properties: {
+      name: { type: "string" }, week: { ...week, description: "요일별 [출근, 퇴근]. 예: {\"mon\":[\"08:00\",\"19:00\"]}. 재택·휴무 요일은 빼거나 null" } }, required: ["name", "week"] } },
+    children: { type: "array", description: "아이 목록", items: { type: "object", properties: {
+      name: { type: "string" },
+      needFrom: { type: "string", description: "돌봄을 따지는 하루 시작 시각, 기본 07:00" },
+      needTo: { type: "string", description: "돌봄을 따지는 하루 끝 시각, 기본 20:00" },
+      week: { ...week, description: "요일별 기관(학교·어린이집·학원)에 있는 구간 목록. 예: {\"mon\":[[\"09:00\",\"13:30\"],[\"14:00\",\"16:30\"]]}" } }, required: ["name", "week"] } },
+    overrides: { type: "object", description: "특정 날짜만 다른 일정. 예: {\"2026-12-24\":{\"children\":{\"첫째\":[[\"09:00\",\"12:30\"]]}}}" },
+  },
+  required: ["parents", "children"],
+};
+
+const TOOLS = [
+  {
+    name: "parse_notice",
+    description: "가정통신문 글을 읽어 준비물, 제출, 행사, 등하원 변경(단축수업·방학 등) 항목과 날짜를 뽑고, 미리 알림 시각(준비물·행사는 전날 19:00과 당일 07:30, 제출은 이틀 전과 전날 19:00)을 만든다. 통신문을 받으면 이 도구를 먼저 쓴다.",
+    inputSchema: { type: "object", properties: {
+      text: { type: "string", description: "가정통신문 본문 그대로" },
+      year: { type: "number", description: "통신문을 받은 해" },
+      month: { type: "number", description: "통신문을 받은 달(1~12)" },
+      child: { type: "string", description: "어느 아이의 통신문인지(아이 이름)" } }, required: ["text", "year", "month"] },
+  },
+  {
+    name: "recommend_schedule",
+    description: "부모 출퇴근과 아이 기관 일정으로 한 달 동안 부모 둘 다 집에 없는데 아이가 집에 있는 시간(돌봄 공백)을 계산해 아이돌봄 신청표를 만든다. 신청 규칙: 30분 단위, 1회 최소 2시간, 06~22시, 주말·공휴일 제외, 기관 사이 60분 미만 공백은 제외, 두 아이 겹치는 시간은 동시돌봄 표시. 통신문(notices)을 함께 주면 단축수업 같은 하원 변경을 그날 일정에 반영한다.",
+    inputSchema: { type: "object", properties: {
+      family: familySchema,
+      year: { type: "number" }, month: { type: "number", description: "신청할 달(1~12)" },
+      holidays: { type: "array", items: { type: "string" }, description: "공휴일 YYYY-MM-DD 목록. 비우면 내장 공휴일 목록 사용" },
+      notices: { type: "array", description: "반영할 가정통신문 목록", items: { type: "object", properties: {
+        child: { type: "string" }, text: { type: "string" } }, required: ["child", "text"] } } },
+      required: ["family", "year", "month"] },
+  },
+  {
+    name: "make_calendar",
+    description: "recommend_schedule 과 같은 입력으로 신청표를 다시 계산해 부부 공유 캘린더에 넣을 .ics 텍스트를 만든다.",
+    inputSchema: { type: "object", properties: {
+      family: familySchema, year: { type: "number" }, month: { type: "number" },
+      holidays: { type: "array", items: { type: "string" } },
+      notices: { type: "array", items: { type: "object", properties: { child: { type: "string" }, text: { type: "string" } } } } },
+      required: ["family", "year", "month"] },
+  },
+];
+
+const DOWKO = { mon: "월", tue: "화", wed: "수", thu: "목", fri: "금", sat: "토", sun: "일" };
+
+function plan(args) {
+  const { family, year, month } = args;
+  if (!family || !Array.isArray(family.parents) || !Array.isArray(family.children)) throw new Error("family.parents 와 family.children 이 필요합니다");
+  const fam = JSON.parse(JSON.stringify(family));
+  const applied = [];
+  for (const n of args.notices || []) {
+    const items = parseNotice(n.text || "", { year, month, child: n.child || "" });
+    const ov = toOverrides(items, fam);
+    for (const [date, v] of Object.entries(ov)) {
+      fam.overrides = fam.overrides || {};
+      fam.overrides[date] = fam.overrides[date] || {};
+      fam.overrides[date].children = { ...(fam.overrides[date].children || {}), ...v.children };
+      for (const [c, segs] of Object.entries(v.children)) applied.push(`${date} ${c} 기관 일정 ${segs.map((s) => s.join("~")).join(", ")} 로 변경(통신문)`);
+    }
+  }
+  const hol = args.holidays && args.holidays.length ? args.holidays : HOLIDAYS;
+  const r = recommend(fam, year, month, hol);
+  return { ...r, applied, holidaysUsed: hol.filter((d) => d.startsWith(`${year}-${String(month).padStart(2, "0")}`)) };
+}
+
+function callTool(name, args = {}) {
+  if (name === "parse_notice") {
+    const items = parseNotice(args.text || "", { year: args.year, month: args.month, child: args.child || "" });
+    const rem = reminders(items);
+    const lines = items.map((i) => `- [${i.kind}] ${i.date || "날짜 없음"}${i.until ? `~${i.until}` : ""}${i.time ? ` ${i.time}` : ""}: ${i.text}`);
+    const rl = rem.map((x) => `- ${x.at} ${x.item.kind}: ${x.item.text}`);
+    const text = `통신문 항목 ${items.length}개\n${lines.join("\n")}\n\n미리 알림 ${rem.length}개\n${rl.join("\n")}`;
+    return { text, data: { items, reminders: rem } };
+  }
+  if (name === "recommend_schedule") {
+    const p = plan(args);
+    const s = p.summary;
+    const hours = Object.entries(s.hoursByChild).map(([c, h]) => `${c} ${h}시간`).join(", ");
+    const rows = p.rows.map((r) => `${r.date}(${DOWKO[r.dow]}) ${r.child} ${r.start}~${r.end}${r.together.length ? ` 동시돌봄 ${r.together.join(",")}` : ""}`);
+    const text = [`${args.year}년 ${args.month}월 아이돌봄 신청 ${s.applications}건, ${s.days}일, ${hours}`,
+      p.holidaysUsed.length ? `제외한 공휴일: ${p.holidaysUsed.join(", ")}` : "이 달 공휴일 없음(주말만 제외)",
+      p.applied.length ? `통신문 반영: ${p.applied.join(" / ")}` : "통신문 반영 없음",
+      "", ...rows, "", `누리집 입력 도우미와 신청표 화면: ${SERVICE} (제출 버튼은 부모가 직접 누릅니다)`].join("\n");
+    return { text, data: { summary: s, rows: p.rows, applied: p.applied } };
+  }
+  if (name === "make_calendar") {
+    const p = plan(args);
+    const ics = toICS(p.rows);
+    return { text: ics, data: { events: p.rows.length } };
+  }
+  throw Object.assign(new Error(`없는 도구: ${name}`), { code: -32602 });
+}
+
+function handle(msg) {
+  const { id, method, params = {} } = msg || {};
+  const ok = (result) => ({ jsonrpc: "2.0", id, result });
+  const err = (code, message) => ({ jsonrpc: "2.0", id: id ?? null, error: { code, message } });
+  if (!msg || msg.jsonrpc !== "2.0" || typeof method !== "string") return err(-32600, "Invalid Request");
+  if (id === undefined) return null; // 알림(notifications/*)은 응답 없음
+  switch (method) {
+    case "initialize": {
+      const v = VERSIONS.includes(params.protocolVersion) ? params.protocolVersion : VERSIONS[0];
+      return ok({ protocolVersion: v, capabilities: { tools: { listChanged: false } },
+        serverInfo: { name: "idolbom-secretary", version: "1.0.0" },
+        instructions: "가정통신문은 parse_notice, 한 달 아이돌봄 신청표는 recommend_schedule, 캘린더 파일은 make_calendar 로 계산한다. 계산 결과의 날짜와 시각을 바꾸지 말고 그대로 전한다." });
+    }
+    case "ping": return ok({});
+    case "tools/list": return ok({ tools: TOOLS });
+    case "tools/call": {
+      try {
+        const r = callTool(params.name, params.arguments || {});
+        return ok({ content: [{ type: "text", text: r.text }], structuredContent: r.data, isError: false });
+      } catch (e) {
+        if (e.code === -32602) return err(-32602, e.message);
+        return ok({ content: [{ type: "text", text: `입력 오류: ${e.message}` }], isError: true });
+      }
+    }
+    default: return err(-32601, `Method not found: ${method}`);
+  }
+}
+
+const server = http.createServer((req, res) => {
+  const path = req.url.split("?")[0];
+  if (req.method === "GET" && (path === "/health" || path === "/healthz")) { res.writeHead(200, { "Content-Type": "text/plain" }); return res.end("ok"); }
+  if (path !== "/mcp" && path !== "/") { res.writeHead(404); return res.end(); }
+  if (req.method === "DELETE") { res.writeHead(200); return res.end(); }
+  if (req.method !== "POST") { res.writeHead(405, { Allow: "POST" }); return res.end(); }
+  let body = "";
+  req.on("data", (c) => { body += c; if (body.length > 2e6) req.destroy(); });
+  req.on("end", () => {
+    let msg;
+    try { msg = JSON.parse(body); } catch { res.writeHead(400, { "Content-Type": "application/json" }); return res.end(JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } })); }
+    const out = Array.isArray(msg) ? msg.map(handle).filter(Boolean) : handle(msg);
+    if (out === null || (Array.isArray(out) && !out.length)) { res.writeHead(202); return res.end(); }
+    res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
+    res.end(JSON.stringify(out));
+  });
+});
+server.listen(PORT, "0.0.0.0", () => console.log(`idolbom-secretary MCP on :${PORT}/mcp`));
