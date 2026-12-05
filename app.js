@@ -136,6 +136,8 @@ function download(name, text, type) {
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob([text], { type }));
   a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  const n = $("dlNote");
+  if (n) n.textContent = `${name} 파일을 내려받았습니다(브라우저 다운로드 폴더). 캘린더 파일은 휴대폰이나 PC 캘린더에서 열면 일정이 들어갑니다.`;
 }
 $("dlIcs").onclick = () => lastPlan && download("idolbom.ics", toICS(lastPlan.rows), "text/calendar");
 $("dlJson").onclick = () => lastPlan && download("idolbom-plan.json", JSON.stringify(lastPlan, null, 1), "application/json");
