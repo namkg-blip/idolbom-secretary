@@ -215,6 +215,15 @@ function weekLine(w) {
   return parts.every((x) => x === parts[0]) ? `평일 ${parts[0]}` : DAYS.map((d, i) => `${DOWKO[d]} ${parts[i]}`).join(", ");
 }
 
+// 웹 화면으로 넘기는 링크: 가족 일정과 통신문 변경을 주소 뒤 조각(#plan=)에 담는다. 조각은 서버로 보내지지 않는다.
+function planLink(fam, year, month) {
+  const plan = { y: Number(year), m: Number(month), travelMin: fam.travelMin || 0, ignoreGapMin: fam.ignoreGapMin ?? 60,
+    parents: fam.parents.map((x) => ({ name: x.name, week: x.week })),
+    children: fam.children.map((c) => ({ name: c.name, needFrom: c.needFrom, needTo: c.needTo, week: c.week })),
+    overrides: fam.overrides || {} };
+  return `${SERVICE}#plan=${Buffer.from(JSON.stringify(plan), "utf8").toString("base64url")}`;
+}
+
 // 한국 시각 'YYYY-MM-DD HH:MM' (지난 알림 표시용, 계산 결과에는 쓰지 않음)
 function seoulNow() { return new Date(Date.now() + 9 * 3600000).toISOString().slice(0, 16).replace("T", " "); }
 
@@ -242,7 +251,8 @@ function callTool(name, args = {}) {
       `읽은 입력: 이동 ${p.fam.travelMin}분 / ` + p.fam.parents.map((x) => `${x.name} ${weekLine(x.week)}`).join(" / ") + " / " + p.fam.children.map((x) => `${x.name} ${weekLine(x.week)}`).join(" / "),
       p.applied.length ? `통신문 반영: ${p.applied.join(" / ")}` : "통신문 반영 없음",
       `아래 묶음은 같은 시간으로 신청하는 날짜를 모은 것입니다. 날짜마다 각 줄을 1건씩 신청합니다(합계 ${s.applications}건).`,
-      "", ...rows, "", `누리집 입력 도우미와 신청표 화면: ${SERVICE} (제출 버튼은 부모가 직접 누릅니다)`].join("\n");
+      "", ...rows, "", `같은 신청표를 웹 화면에서 열기(표, 캘린더 파일 내려받기, 누리집 입력 도우미): ${planLink(p.fam, args.year, args.month)}`,
+      "누리집 로그인과 제출 버튼은 부모가 직접 누릅니다."].join("\n");
     return { text, data: { summary: s, groups: groups.map((g) => ({ dates: g.dates, items: g.items })), applied: p.applied } };
   }
   if (name === "make_calendar") {

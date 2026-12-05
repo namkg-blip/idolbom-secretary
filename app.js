@@ -19,6 +19,7 @@ const SAMPLE = {
 
 let state = load() || structuredClone(SAMPLE);
 let overrides = {};
+const linked = fromLink();
 let lastPlan = null;
 
 function load() { try { return JSON.parse(localStorage.getItem("idolbom-family")); } catch { return null; } }
@@ -158,4 +159,29 @@ const now = new Date();
 const next = new Date(now.getFullYear(), now.getMonth() + 1, 1);
 $("planMonth").value = `${next.getFullYear()}-${String(next.getMonth() + 1).padStart(2, "0")}`;
 $("noticeMonth").value = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
-renderParents(); renderChildren(); loadHolidays();
+// 대화(에이전트)에서 받은 링크(#plan=)로 열면 그 가족 일정과 달로 바로 신청표를 만든다
+function fromLink() {
+  const m = location.hash.match(/^#plan=([A-Za-z0-9_-]+)$/);
+  if (!m) return null;
+  try {
+    const b = atob(m[1].replace(/-/g, "+").replace(/_/g, "/"));
+    const p = JSON.parse(new TextDecoder().decode(Uint8Array.from(b, (c) => c.charCodeAt(0))));
+    const first = (w) => DAYS.map(([d]) => w[d]).find((v) => v && v.length) || ["09:00", "18:00"];
+    state = {
+      parents: p.parents.map((x) => ({ name: x.name, start: first(x.week)[0], end: first(x.week)[1], days: DAYS.map(([d]) => d).filter((d) => x.week[d] && x.week[d].length) })),
+      children: p.children.map((c) => ({ name: c.name, needFrom: c.needFrom || "06:00", needTo: c.needTo || "22:00",
+        inst: Object.fromEntries(DAYS.map(([d]) => [d, (c.week[d] || []).map((r) => r.join("-")).join(", ")])) })),
+    };
+    overrides = p.overrides || {};
+    return p;
+  } catch { return null; }
+}
+
+renderParents(); renderChildren();
+loadHolidays().then(() => {
+  if (!linked) return;
+  $("travel").value = linked.travelMin; $("ignoreGap").value = linked.ignoreGapMin;
+  $("planMonth").value = `${linked.y}-${String(linked.m).padStart(2, "0")}`;
+  $("makePlan").click();
+  $("planSummary").scrollIntoView({ block: "start" });
+});
