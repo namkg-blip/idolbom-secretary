@@ -26,8 +26,8 @@ const familySchema = {
       name: { type: "string" }, week: { ...week, ...weekP, description: "요일별 [출근, 퇴근]. 예: {\"mon\":[\"08:00\",\"19:00\"]}. 재택·휴무 요일은 빼거나 null" } }, required: ["name", "week"] } },
     children: { type: "array", description: "아이 목록", items: { type: "object", properties: {
       name: { type: "string" },
-      needFrom: { type: "string", description: "돌봄을 따지는 하루 시작 시각, 기본 07:00" },
-      needTo: { type: "string", description: "돌봄을 따지는 하루 끝 시각, 기본 20:00" },
+      needFrom: { type: "string", description: "돌봄을 따지는 하루 시작 시각, 기본 06:00" },
+      needTo: { type: "string", description: "돌봄을 따지는 하루 끝 시각, 기본 22:00" },
       week: { ...week, ...weekC, description: "요일별 기관(학교·어린이집·학원)에 있는 구간 목록. 예: {\"mon\":[[\"09:00\",\"13:30\"],[\"14:00\",\"16:30\"]]}" } }, required: ["name", "week"] } },
     overrides: { type: "object", description: "특정 날짜만 다른 일정. 예: {\"2026-12-24\":{\"children\":{\"첫째\":[[\"09:00\",\"12:30\"]]}}}" },
   },
@@ -46,7 +46,7 @@ const TOOLS = [
   },
   {
     name: "recommend_schedule",
-    description: "부모 출퇴근과 아이 기관 일정으로 한 달 동안 부모 둘 다 집에 없고 아이가 기관에도 없는 시간(돌봄 공백)을 계산해 아이돌봄 신청표를 돌려준다. 신청 규칙: 30분 단위, 1회 최소 2시간, 06시부터 22시, 주말과 공휴일 제외, 기관 사이 60분 미만 공백 제외, 두 아이가 겹치는 시간은 동시돌봄으로 표시. notices 에 통신문을 넣으면 단축수업 같은 하원 변경을 그날 일정에 반영한다.",
+    description: "부모 출퇴근과 아이 기관 일정으로 한 달 동안 부모 둘 다 집에 없고 아이가 기관에도 없는 시간(돌봄 공백)을 계산해 아이돌봄 신청표를 돌려준다. 신청 규칙: 30분 단위, 1회 최소 2시간, 두 아이가 겹치는 시간은 동시돌봄으로 표시. 기본 설정: 할증 없는 평일 06시~22시만 계산하고 주말과 공휴일은 뺀다, 기관 사이 60분 미만 공백은 신청하지 않는다. notices 에 통신문을 넣으면 단축수업 같은 하원 변경을 그날 일정에 반영한다.",
     inputSchema: { type: "object", properties: {
       family: familySchema,
       year: { type: "number" }, month: { type: "number", description: "신청할 달(1~12)" },
@@ -179,7 +179,8 @@ function groupRows(rows) {
 // 같은 아이·같은 시각 신청을 매주 반복 일정 하나로(RRULE, 빠지는 날은 EXDATE): 88건이어도 몇 개 일정으로 짧게
 const BYDAY = ["SU", "MO", "TU", "WE", "TH", "FR", "SA"];
 function compactICS(rows, title = "아이돌봄") {
-  const L = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//idolbom-secretary//KO", "CALSCALE:GREGORIAN"];
+  const L = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//idolbom-secretary//KO", "CALSCALE:GREGORIAN",
+    "BEGIN:VTIMEZONE", "TZID:Asia/Seoul", "BEGIN:STANDARD", "DTSTART:19700101T000000", "TZOFFSETFROM:+0900", "TZOFFSETTO:+0900", "TZNAME:KST", "END:STANDARD", "END:VTIMEZONE"];
   const groups = new Map();
   for (const r of rows) {
     const k = `${r.child}|${r.start}|${r.end}`;
@@ -200,7 +201,7 @@ function compactICS(rows, title = "아이돌봄") {
     const hm = (x) => x.replace(":", "") + "00";
     L.push("BEGIN:VEVENT", `UID:${ymd(dates[0])}-${r.start.replace(":", "")}-${encodeURIComponent(r.child)}@idolbom-secretary`,
       `DTSTART;TZID=Asia/Seoul:${ymd(dates[0])}T${hm(r.start)}`, `DTEND;TZID=Asia/Seoul:${ymd(dates[0])}T${hm(r.end)}`);
-    if (dates.length > 1) L.push(`RRULE:FREQ=WEEKLY;BYDAY=${days.map((x) => BYDAY[x]).join(",")};UNTIL=${ymd(dates.at(-1))}T235959`);
+    if (dates.length > 1) L.push(`RRULE:FREQ=WEEKLY;BYDAY=${days.map((x) => BYDAY[x]).join(",")};UNTIL=${ymd(dates.at(-1))}T145959Z`);
     if (ex.length) L.push(`EXDATE;TZID=Asia/Seoul:${ex.map((d) => `${ymd(d)}T${hm(r.start)}`).join(",")}`);
     L.push(`SUMMARY:${title} ${r.child} ${r.start}-${r.end}`, `DESCRIPTION:${dates.length}건`, "END:VEVENT");
   }
@@ -214,13 +215,19 @@ function weekLine(w) {
   return parts.every((x) => x === parts[0]) ? `평일 ${parts[0]}` : DAYS.map((d, i) => `${DOWKO[d]} ${parts[i]}`).join(", ");
 }
 
+// 한국 시각 'YYYY-MM-DD HH:MM' (지난 알림 표시용, 계산 결과에는 쓰지 않음)
+function seoulNow() { return new Date(Date.now() + 9 * 3600000).toISOString().slice(0, 16).replace("T", " "); }
+
 function callTool(name, args = {}) {
   args = unjson(args);
   if (name === "parse_notice") {
     const items = parseNotice(String(args.text || ""), { year: Number(args.year), month: Number(args.month), child: args.child || "" });
     const rem = reminders(items);
     const lines = items.map((i) => `- [${i.kind}] ${i.date || "날짜 없음"}${i.until ? `~${i.until}` : ""}${i.time ? ` ${i.time}` : ""}: ${i.text}`);
-    const rl = rem.map((x) => `- ${x.at} ${x.item.kind}: ${x.item.text}`);
+    const now = seoulNow();
+    const rl = rem.map((x) => `- ${x.at} ${x.item.kind}: ${x.item.text}${x.at < now ? " (이미 지난 시각)" : ""}`);
+    const late = items.filter((i) => i.date && i.date < now.slice(0, 10));
+    if (late.length) rl.push(`참고: 오늘(${now.slice(0, 10)}) 기준으로 날짜가 지난 항목 ${late.length}개`);
     const text = `통신문 항목 ${items.length}개\n${lines.join("\n")}\n\n미리 알림 ${rem.length}개\n${rl.join("\n")}`;
     return { text, data: { items, reminders: rem } };
   }
@@ -256,7 +263,7 @@ function handle(msg) {
     case "initialize": {
       const v = VERSIONS.includes(params.protocolVersion) ? params.protocolVersion : VERSIONS[0];
       return ok({ protocolVersion: v, capabilities: { tools: { listChanged: false } },
-        serverInfo: { name: "idolbom-secretary", version: "1.0.0" } });
+        serverInfo: { name: "idolbom-secretary", version: "1.7.0" } });
     }
     case "ping": return ok({});
     case "tools/list": return ok({ tools: TOOLS });

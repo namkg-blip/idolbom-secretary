@@ -12,8 +12,8 @@ const SAMPLE = {
     { name: "아빠", start: "08:30", end: "19:00", days: ["mon", "tue", "wed", "thu", "fri"] },
   ],
   children: [
-    { name: "첫째", needFrom: "07:00", needTo: "20:00", inst: { mon: "08:50-13:40, 14:00-16:00", tue: "08:50-14:30", wed: "08:50-13:40, 14:00-16:00", thu: "08:50-14:30", fri: "08:50-13:40" } },
-    { name: "둘째", needFrom: "07:00", needTo: "20:00", inst: { mon: "09:00-16:30", tue: "09:00-16:30", wed: "09:00-16:30", thu: "09:00-16:30", fri: "09:00-16:30" } },
+    { name: "첫째", needFrom: "06:00", needTo: "22:00", inst: { mon: "08:50-13:40, 14:00-16:00", tue: "08:50-14:30", wed: "08:50-13:40, 14:00-16:00", thu: "08:50-14:30", fri: "08:50-13:40" } },
+    { name: "둘째", needFrom: "06:00", needTo: "22:00", inst: { mon: "09:00-16:30", tue: "09:00-16:30", wed: "09:00-16:30", thu: "09:00-16:30", fri: "09:00-16:30" } },
   ],
 };
 
@@ -65,7 +65,7 @@ document.addEventListener("click", (e) => {
   if (d.delc !== undefined) { state.children.splice(+d.delc, 1); save(); renderChildren(); }
 });
 $("addParent").onclick = () => { state.parents.push({ name: "보호자", start: "09:00", end: "18:00", days: DAYS.map(([d]) => d) }); save(); renderParents(); };
-$("addChild").onclick = () => { state.children.push({ name: "아이", needFrom: "07:00", needTo: "20:00", inst: {} }); save(); renderChildren(); };
+$("addChild").onclick = () => { state.children.push({ name: "아이", needFrom: "06:00", needTo: "22:00", inst: {} }); save(); renderChildren(); };
 
 const parseRanges = (s) => (s || "").split(",").map((x) => x.trim()).filter(Boolean).map((x) => x.split("-").map((t) => t.trim()));
 
@@ -102,7 +102,7 @@ async function loadHolidays() {
   try {
     const h = await (await fetch("holidays.json")).json();
     $("holidays").value = h.dates.join(", ");
-    $("holidayNote").textContent = `기본값 출처: ${h.source}. 확인이 필요한 날: ${h.check.join(", ")}`;
+    $("holidayNote").textContent = `기본값 출처: ${h.source}.` + ((h.check || []).length ? ` 확인이 필요한 날: ${h.check.join(", ")}` : "");
   } catch { $("holidayNote").textContent = "공휴일 기본값을 불러오지 못했습니다. 직접 넣어 주세요."; }
 }
 $("makePlan").onclick = () => {

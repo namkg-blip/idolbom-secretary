@@ -87,8 +87,9 @@ export function toOverrides(items, family) {
     const day = c.week[dow];
     if (!day || !day.length) continue;
     const first = day[0];
+    const later = day.slice(1).filter(([s]) => s >= it.time); // 학원처럼 하교 뒤에 시작하는 기관은 그대로 둔다
     ov[it.date] = ov[it.date] || { children: {} };
-    ov[it.date].children[c.name] = [[first[0], it.time]]; // 첫 기관 하원을 앞당기고 이후 학원 등은 부모가 확인
+    ov[it.date].children[c.name] = [[first[0], it.time], ...later];
   }
   return ov;
 }

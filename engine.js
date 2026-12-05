@@ -6,7 +6,7 @@
 //   travelMin: 20,                                   // 집과 직장·기관 사이 이동 여유(분)
 //   parents: [{ name: "엄마", week: { mon: ["08:00","18:30"], ... } }],   // 집을 나서는 시각~집에 오는 시각
 //   children: [{ name: "첫째", week: { mon: [["08:40","13:30"],["14:00","16:30"]], ... },
-//                needFrom: "07:00", needTo: "20:00" }],                   // 기관(학교·학원)에 있는 구간, 돌봄을 따질 하루 범위
+//                needFrom: "06:00", needTo: "22:00" }],                   // 기관(학교·학원)에 있는 구간, 돌봄을 따질 하루 범위
 //   overrides: { "2026-12-24": { children: { "첫째": [["08:40","12:30"]] } } } // 가정통신문의 단축수업 등
 // }
 
@@ -84,7 +84,7 @@ export function dayGaps(family, day) {
   for (const a of awayAll.slice(1)) bothAway = intersect(bothAway, a);
   const out = {};
   for (const c of family.children) {
-    const range = [[toMin(c.needFrom || "07:00"), toMin(c.needTo || "20:00")]];
+    const range = [[toMin(c.needFrom || "06:00"), toMin(c.needTo || "22:00")]];
     const inst = ((ov.children && ov.children[c.name]) || c.week[day.dow] || []).map(([s, e]) => [toMin(s), toMin(e)]);
     const atHome = subtract(range, inst);
     out[c.name] = intersect(atHome, bothAway);
@@ -103,7 +103,7 @@ export function toBlocks(gaps, rules = RULES, inst = []) {
     s = Math.max(s, s0); e = Math.min(e, e0);
     if (e - s < minB) {
       const need = minB - (e - s);
-      const beforeInst = inst.some(([is]) => is === rawEnd); // 공백이 기관 시작에서 끝남 = 등원 전
+      const beforeInst = inst.some(([is]) => is === rawEnd) && !inst.some(([, ie]) => ie <= s); // 그날 첫 기관 등원 전 공백만(기관 사이 공백은 하교 시각부터)
       if (beforeInst && s - need >= s0) s -= need;
       else if (e + need <= e0) e += need;
       else { s = Math.max(s0, s - (need - (e0 - e))); e = e0; }

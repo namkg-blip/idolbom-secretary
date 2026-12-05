@@ -22,7 +22,7 @@ assert.ok(rem.some((r) => r.at === "2026-12-02 19:00" && r.item.kind === "제출
 
 const W = (v) => ({ mon: v, tue: v, wed: v, thu: v, fri: v });
 const fam = { children: [{ name: "첫째", week: W([["09:00", "13:30"], ["14:00", "16:30"]]) }] };
-assert.deepEqual(toOverrides(items, fam)["2026-12-24"].children["첫째"], [["09:00", "12:30"]]);
+assert.deepEqual(toOverrides(items, fam)["2026-12-24"].children["첫째"], [["09:00", "12:30"], ["14:00", "16:30"]]);
 
 // 결정론
 assert.equal(JSON.stringify(parseNotice(text, { year: 2026, month: 12, child: "첫째" })), JSON.stringify(items));
