@@ -160,7 +160,8 @@ export function estimateFee(rows, hourlyByChild) {
 
 // 부부 공유 캘린더(.ics) 문자열
 export function toICS(rows, title = "아이돌봄") {
-  const L = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//idolbom-secretary//KO", "CALSCALE:GREGORIAN"];
+  const L = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//idolbom-secretary//KO", "CALSCALE:GREGORIAN",
+    "BEGIN:VTIMEZONE", "TZID:Asia/Seoul", "BEGIN:STANDARD", "DTSTART:19700101T000000", "TZOFFSETFROM:+0900", "TZOFFSETTO:+0900", "TZNAME:KST", "END:STANDARD", "END:VTIMEZONE"];
   for (const r of rows) {
     const d = r.date.replace(/-/g, "");
     L.push("BEGIN:VEVENT", `UID:${d}-${r.start.replace(":", "")}-${encodeURIComponent(r.child)}@idolbom-secretary`,

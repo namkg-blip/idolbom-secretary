@@ -224,6 +224,18 @@ function planLink(fam, year, month) {
   return `${SERVICE}#plan=${Buffer.from(JSON.stringify(plan), "utf8").toString("base64url")}`;
 }
 
+// 최소 2시간 규칙 때문에 신청이 다음 기관 시작 뒤까지 이어지는 줄을 알린다(계산은 그대로)
+function overlapNotes(p) {
+  const notes = [];
+  for (const r of p.rows) {
+    const c = p.fam.children.find((x) => x.name === r.child);
+    const inst = p.fam.overrides?.[r.date]?.children?.[r.child] || c?.week?.[r.dow] || [];
+    const hit = inst.find(([is, ie]) => r.start < ie && r.end > is);
+    if (hit) notes.push(`참고: ${r.date} ${r.child} ${r.start}~${r.end} 신청은 1회 최소 2시간 규칙 때문에 기관 시작(${hit[0]}) 뒤까지 이어집니다. 돌보미가 기관까지 데려다주는 시간이 들어 있습니다.`);
+  }
+  return notes;
+}
+
 // 한국 시각 'YYYY-MM-DD HH:MM' (지난 알림 표시용, 계산 결과에는 쓰지 않음)
 function seoulNow() { return new Date(Date.now() + 9 * 3600000).toISOString().slice(0, 16).replace("T", " "); }
 
@@ -249,7 +261,8 @@ function callTool(name, args = {}) {
     const text = [`${args.year}년 ${args.month}월 아이돌봄 신청 ${s.applications}건, ${s.days}일, ${hours}`,
       p.holidaysUsed.length ? `제외한 공휴일: ${p.holidaysUsed.join(", ")}` : "이 달 공휴일 없음(주말만 제외)",
       `읽은 입력: 이동 ${p.fam.travelMin}분 / ` + p.fam.parents.map((x) => `${x.name} ${weekLine(x.week)}`).join(" / ") + " / " + p.fam.children.map((x) => `${x.name} ${weekLine(x.week)}`).join(" / "),
-      p.applied.length ? `통신문 반영: ${p.applied.join(" / ")}` : "통신문 반영 없음",
+      p.applied.length ? `통신문 반영: ${p.applied.join(" / ")}` : "통신문 반영: 없음",
+      ...overlapNotes(p),
       `아래 묶음은 같은 시간으로 신청하는 날짜를 모은 것입니다. 날짜마다 각 줄을 1건씩 신청합니다(합계 ${s.applications}건).`,
       "", ...rows, "", `같은 신청표를 웹 화면에서 열기(표, 캘린더 파일 내려받기, 누리집 입력 도우미): ${planLink(p.fam, args.year, args.month)}`,
       "누리집 로그인과 제출 버튼은 부모가 직접 누릅니다."].join("\n");
@@ -258,7 +271,10 @@ function callTool(name, args = {}) {
   if (name === "make_calendar") {
     const p = plan(args);
     const ics = compactICS(p.rows);
-    return { text: ics, data: { events: p.rows.length } };
+    const text = `${ics}
+
+같은 신청표를 웹 화면에서 열기(표, 캘린더 파일 내려받기, 누리집 입력 도우미): ${planLink(p.fam, args.year, args.month)}`;
+    return { text, data: { events: p.rows.length } };
   }
   throw Object.assign(new Error(`없는 도구: ${name}`), { code: -32602 });
 }
@@ -273,7 +289,7 @@ function handle(msg) {
     case "initialize": {
       const v = VERSIONS.includes(params.protocolVersion) ? params.protocolVersion : VERSIONS[0];
       return ok({ protocolVersion: v, capabilities: { tools: { listChanged: false } },
-        serverInfo: { name: "idolbom-secretary", version: "1.7.0" } });
+        serverInfo: { name: "idolbom-secretary", version: "1.9.0" } });
     }
     case "ping": return ok({});
     case "tools/list": return ok({ tools: TOOLS });

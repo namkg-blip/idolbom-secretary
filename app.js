@@ -19,6 +19,7 @@ const SAMPLE = {
 
 let state = load() || structuredClone(SAMPLE);
 let overrides = {};
+let linkError = false;
 const linked = fromLink();
 let lastPlan = null;
 
@@ -33,7 +34,8 @@ function renderParents() {
       <td><input type="time" data-p="${i}" data-k="start" value="${p.start}"></td>
       <td><input type="time" data-p="${i}" data-k="end" value="${p.end}"></td>
       <td>${DAYS.map(([d, k]) => `<label style="display:inline-flex;flex-direction:row;gap:2px"><input type="checkbox" data-p="${i}" data-day="${d}" ${p.days.includes(d) ? "checked" : ""}>${k}</label>`).join(" ")}</td>
-      <td><button type="button" class="x" data-delp="${i}">빼기</button></td></tr>`).join("");
+      <td><button type="button" class="x" data-delp="${i}">빼기</button></td></tr>` +
+      (p.week ? `<tr><td colspan="5" class="hint">${esc(p.name)}: 요일마다 시간이 다릅니다(${DAYS.filter(([d]) => p.week[d]).map(([d, k]) => `${k} ${p.week[d].join("~")}`).join(", ")}). 계산은 이 요일별 시간을 씁니다. 위 시각을 고치면 모든 요일이 같은 시간으로 바뀝니다.</td></tr>` : "")).join("");
 }
 function renderChildren() {
   const t = $("childrenTbl");
@@ -51,7 +53,7 @@ document.addEventListener("input", (e) => {
   if (d.p !== undefined) {
     const p = state.parents[+d.p];
     if (d.day) p.days = el.checked ? [...new Set([...p.days, d.day])] : p.days.filter((x) => x !== d.day);
-    else p[d.k] = el.value;
+    else { p[d.k] = el.value; if (d.k !== "name") delete p.week; }
   } else if (d.c !== undefined) {
     const c = state.children[+d.c];
     if (d.inst) c.inst[d.inst] = el.value; else c[d.k] = el.value;
@@ -74,7 +76,7 @@ function toFamily() {
   return {
     travelMin: +$("travel").value || 0,
     ignoreGapMin: +$("ignoreGap").value || 0,
-    parents: state.parents.map((p) => ({ name: p.name, week: Object.fromEntries(p.days.map((d) => [d, [p.start, p.end]])) })),
+    parents: state.parents.map((p) => ({ name: p.name, week: Object.fromEntries(p.days.map((d) => [d, (p.week && p.week[d]) || [p.start, p.end]])) })),
     children: state.children.map((c) => ({ name: c.name, needFrom: c.needFrom, needTo: c.needTo,
       week: Object.fromEntries(DAYS.map(([d]) => [d, parseRanges(c.inst[d])])) })),
     overrides,
@@ -161,24 +163,37 @@ $("planMonth").value = `${next.getFullYear()}-${String(next.getMonth() + 1).padS
 $("noticeMonth").value = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
 // 대화(에이전트)에서 받은 링크(#plan=)로 열면 그 가족 일정과 달로 바로 신청표를 만든다
 function fromLink() {
+  if (!location.hash.startsWith("#plan=")) return null;
   const m = location.hash.match(/^#plan=([A-Za-z0-9_-]+)$/);
-  if (!m) return null;
+  if (!m) { linkError = true; return null; }
   try {
     const b = atob(m[1].replace(/-/g, "+").replace(/_/g, "/"));
     const p = JSON.parse(new TextDecoder().decode(Uint8Array.from(b, (c) => c.charCodeAt(0))));
     const first = (w) => DAYS.map(([d]) => w[d]).find((v) => v && v.length) || ["09:00", "18:00"];
     state = {
-      parents: p.parents.map((x) => ({ name: x.name, start: first(x.week)[0], end: first(x.week)[1], days: DAYS.map(([d]) => d).filter((d) => x.week[d] && x.week[d].length) })),
+      parents: p.parents.map((x) => {
+        const days = DAYS.map(([d]) => d).filter((d) => x.week[d] && x.week[d].length);
+        const [s, e] = first(x.week);
+        const same = days.every((d) => x.week[d][0] === s && x.week[d][1] === e);
+        return { name: x.name, start: s, end: e, days, ...(same ? {} : { week: Object.fromEntries(days.map((d) => [d, x.week[d]])) }) };
+      }),
       children: p.children.map((c) => ({ name: c.name, needFrom: c.needFrom || "06:00", needTo: c.needTo || "22:00",
         inst: Object.fromEntries(DAYS.map(([d]) => [d, (c.week[d] || []).map((r) => r.join("-")).join(", ")])) })),
     };
     overrides = p.overrides || {};
     return p;
-  } catch { return null; }
+  } catch {
+    linkError = true;
+    return null;
+  }
 }
 
 renderParents(); renderChildren();
 loadHolidays().then(() => {
+  if (linkError) {
+    $("planSummary").innerHTML = `<p class="hint">링크의 신청표 정보를 읽지 못했습니다. 링크가 중간에 잘리지 않았는지 확인해 주세요. 아래는 저장된 가족 일정(또는 예시)입니다.</p>`;
+    $("planSummary").scrollIntoView({ block: "start" });
+  }
   if (!linked) return;
   $("travel").value = linked.travelMin; $("ignoreGap").value = linked.ignoreGapMin;
   $("planMonth").value = `${linked.y}-${String(linked.m).padStart(2, "0")}`;
